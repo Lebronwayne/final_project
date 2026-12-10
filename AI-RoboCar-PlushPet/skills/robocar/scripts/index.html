@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RoboCar Skill Bridge</title>
+</head>
+<body>
+<script>
+/*
+ * Google AI Edge Gallery Skill -> AMB82-Mini RoboCar bridge.
+ *
+ * Change this to the AMB82-Mini's LAN address (use a fixed IP / DHCP lease;
+ * mDNS names such as robocar.local may not resolve on Android).
+ *
+ * The bridge validates and clamps every value BEFORE it reaches the robot.
+ * The firmware clamps again: two independent limits.
+ */
+const ROBOT_BASE_URL = "http://192.168.1.82:8080";
+const REQUEST_TIMEOUT_MS = 4000;
+
+const MAX_SPEED = 50;
+const MAX_MS = 2000;
+const MAX_DEG = 90;
+
+const ALLOWED_SOUNDS = new Set([
+  "hello", "giggle", "goodbye", "wow", "thinking", "yes", "no"
+]);
+
+function clampInt(v, lo, hi, name) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error("Invalid " + name);
+  return Math.min(hi, Math.max(lo, Math.round(n)));
+}
+
+async function robotGet(path) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(ROBOT_BASE_URL + path, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error("Robot returned HTTP " + response.status);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function parseCommand(data) {
+  const cmd = typeof data === "string" ? JSON.parse(data) : data;
+  if (!cmd || typeof cmd !== "object" || Array.isArray(cmd)) {
+    throw new Error("Command must be a JSON object");
+  }
+  if (typeof cmd.action !== "string") throw new Error("Missing action");
+  return cmd;
+}
+
+async function executeCommand(cmd) {
+  switch (cmd.action) {
+    case "look":     return robotGet("/look");
+    case "status":   return robotGet("/status");
+    case "distance": return robotGet("/distance");
+    case "stop":     return robotGet("/stop");
+
+    case "forward":
+    case "backward": {
+      const speed = clampInt(cmd.speed ?? 30, 0, MAX_SPEED, "speed");
+      const ms = clampInt(cmd.ms ?? 500, 0, MAX_MS, "ms");
+      return robotGet("/move/" + cmd.action + "?speed=" + speed + "&ms=" + ms);
+    }
+
+    case "left":
+    case "right": {
+      const deg = clampInt(cmd.deg ?? 30, 0, MAX_DEG, "deg");
+      return robotGet("/turn/" + cmd.action + "?deg=" + deg);
+    }
+
+    case "play": {
+      const value = String(cmd.value || "");
+      if (!ALLOWED_SOUNDS.has(value)) throw new Error("Unsupported sound");
+      return robotGet("/play/" + encodeURIComponent(value));
+    }
+
+    default:
+      throw new Error("Unknown RoboCar action");
+  }
+}
+
+/* Entry point used by the AI Edge Gallery JavaScript Skill environment.
+ * Always returns a JSON string so errors are visible to the agent without
+ * exposing stack traces. */
+window.ai_edge_gallery_get_result = async function (data) {
+  try {
+    const cmd = parseCommand(data);
+    const result = await executeCommand(cmd);
+    return JSON.stringify({ ok: true, result });
+  } catch (error) {
+    const message = error && error.name === "AbortError"
+      ? "Robot request timed out"
+      : String(error && error.message ? error.message : error);
+    return JSON.stringify({ ok: false, error: message });
+  }
+};
+</script>
+</body>
+</html>
